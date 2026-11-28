@@ -61,7 +61,7 @@ The system is structured across **six tiers**:
    - **Listings (`Anunțuri`):** Dual-flow listing CRUD, atomic reservation transactions, and hourly batch expiration jobs.
    - **Notifications (`Notificări`):** Stateless dispatcher (**Observer pattern**) consuming Redis Pub/Sub events and pushing alerts via FCM.
 5. **Data:** **PostgreSQL 16 + PostGIS** (source of truth + geospatial `ST_DWithin` queries) and **Redis 7 + BullMQ** (cache, Pub/Sub event bus, background queues).
-6. **External:** Firebase Web Push & OpenStreetMap / Leaflet.
+6. **External:** Firebase Web Push (backend push notifications; OpenStreetMap is loaded client-side via Leaflet).
 
 ![Container Architecture L2](diagrams/02_L2_architecture.png)
 
