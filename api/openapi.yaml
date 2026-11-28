@@ -1,0 +1,604 @@
+openapi: 3.0.3
+
+info:
+  title: FoodResq B2B API
+  version: 1.0.0
+  description: |
+    Marketplace pentru surplus alimentar: donatii gratuite (catre voluntari/ONG)
+    + vanzari la reducere (catre clienti, plata cash la livrare).
+
+    Conventii:
+    - JWT Bearer in `Authorization: Bearer <token>`.
+    - Coordonate ca `lat`/`lng` zecimal (WGS84).
+    - UTC ISO 8601 pentru timpuri.
+    - UUID v4 pentru ID-uri.
+  contact:
+    name: Andrei Dragusanu (System Architecture Concept)
+
+servers:
+  - url: http://localhost:3000/api/v1
+    description: Dezvoltare locala
+  - url: https://api-staging.foodresq.example/api/v1
+    description: Staging
+
+tags:
+  - name: auth
+    description: Autentificare si inregistrare
+  - name: categories
+    description: Categorii fixe (read-only)
+  - name: users
+    description: Profile utilizatori si matching
+  - name: listings
+    description: Anunturi (donatii + vanzari)
+  - name: transactions
+    description: Tranzactii (rezervari, preluari, finalizari)
+
+security:
+  - bearerAuth: []
+
+paths:
+
+  # -------------------- AUTH --------------------
+
+  /auth/register:
+    post:
+      tags: [auth]
+      summary: Inregistrare cont nou
+      description: |
+        Pentru rol=voluntar: status_validat=false, validare manuala admin (script de service).
+        Pentru rol=client / vanzator_donator: status_validat=true automat.
+        Rol=administrator nu poate fi creat prin acest endpoint (doar prin script de service).
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RegisterRequest' }
+      responses:
+        '201':
+          description: Cont creat
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AuthResponse' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '409':
+          description: Email deja inregistrat
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /auth/login:
+    post:
+      tags: [auth]
+      summary: Autentificare
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/LoginRequest' }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AuthResponse' }
+        '401':
+          description: Credentiale invalide
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /auth/refresh:
+    post:
+      tags: [auth]
+      summary: Refresh access token
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [refresh_token]
+              properties:
+                refresh_token: { type: string }
+      responses:
+        '200':
+          description: Token nou
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  access_token: { type: string }
+
+  /auth/me:
+    get:
+      tags: [auth]
+      summary: Profil utilizator curent
+      responses:
+        '200':
+          description: Profil
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/User' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  # -------------------- CATEGORIES --------------------
+
+  /categories:
+    get:
+      tags: [categories]
+      summary: Lista categorii (read-only)
+      security: []
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/ProductCategory' }
+
+  # -------------------- USERS --------------------
+
+  /users/nearby:
+    get:
+      tags: [users]
+      summary: Voluntari sau clienti in proximitate
+      description: |
+        Folosit intern de Utilizatori Service pentru matching.
+        - rol=voluntar: pentru notificare donatii (Strategy: ByDistance/BySkill)
+        - rol=client: pentru notificare vanzari (Strategy: ByDistance)
+      parameters:
+        - name: rol
+          in: query
+          required: true
+          schema:
+            type: string
+            enum: [voluntar, client]
+        - name: lat
+          in: query
+          required: true
+          schema: { type: number, format: double, minimum: -90, maximum: 90 }
+        - name: lng
+          in: query
+          required: true
+          schema: { type: number, format: double, minimum: -180, maximum: 180 }
+        - name: radius_km
+          in: query
+          schema: { type: number, default: 5, minimum: 0.1, maximum: 50 }
+      responses:
+        '200':
+          description: Lista
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/UserNearby' }
+
+  /users/{id}/location:
+    put:
+      tags: [users]
+      summary: Actualizare locatie (doar locatie_fixa=false)
+      parameters:
+        - $ref: '#/components/parameters/UuidPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/LocationUpdate' }
+      responses:
+        '204':
+          description: Actualizat
+        '403':
+          description: Utilizator are locatie_fixa=true
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  # -------------------- LISTINGS --------------------
+
+  /listings:
+    get:
+      tags: [listings]
+      summary: Lista anunturi (donatii + vanzari)
+      description: |
+        Returneaza doar anunturi cu status='disponibil' si valabil_pana_la > NOW().
+        Filtru pe tip_anunt: clientii vad doar 'vanzare', voluntarii vad doar 'donatie'.
+      parameters:
+        - name: tip_anunt
+          in: query
+          schema:
+            type: string
+            enum: [donatie, vanzare]
+        - name: category_id
+          in: query
+          schema: { type: string, format: uuid }
+        - name: lat
+          in: query
+          schema: { type: number, format: double }
+        - name: lng
+          in: query
+          schema: { type: number, format: double }
+        - name: radius_km
+          in: query
+          schema: { type: number, default: 10 }
+      responses:
+        '200':
+          description: Lista
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/Listing' }
+
+    post:
+      tags: [listings]
+      summary: Postare anunt nou (donatie sau vanzare)
+      description: |
+        Folosit de vanzator_donator (juridic sau fizic).
+        - tip_anunt='donatie': pret_unitar trebuie omis sau null
+        - tip_anunt='vanzare': pret_unitar obligatoriu, > 0
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ListingCreate' }
+      responses:
+        '201':
+          description: Creat
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Listing' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+
+  /listings/{id}:
+    get:
+      tags: [listings]
+      summary: Detalii anunt
+      parameters:
+        - $ref: '#/components/parameters/UuidPath'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Listing' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+    put:
+      tags: [listings]
+      summary: Actualizare anunt (donator)
+      parameters:
+        - $ref: '#/components/parameters/UuidPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ListingUpdate' }
+      responses:
+        '200':
+          description: Actualizat
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Listing' }
+
+  # -------------------- TRANSACTIONS --------------------
+
+  /transactions:
+    post:
+      tags: [transactions]
+      summary: Rezervare anunt (voluntar preia donatie / client cumpara)
+      description: |
+        Backend ruleaza intr-o tranzactie atomica:
+          BEGIN;
+          SELECT cantitate_disponibila FOR UPDATE;
+          (verificare cantitate)
+          INSERT transaction (status='rezervat');
+          UPDATE listing SET cantitate_disponibila -= cantitate;
+          (daca disp == 0: status='epuizat'; daca partial: status='rezervat')
+          COMMIT;
+
+        Plata pentru vanzari = cash on delivery (suma_totala calculata de backend).
+        Pentru donatii = gratuit (suma_totala = null).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/TransactionCreate' }
+      responses:
+        '201':
+          description: Rezervat
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Transaction' }
+        '422':
+          description: Cantitate insuficienta sau anunt indisponibil
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /transactions/{id}:
+    patch:
+      tags: [transactions]
+      summary: Actualizare status tranzactie
+      description: |
+        Tranzitii valide:
+          rezervat → finalizat (preluat/livrat fizic; pentru vanzari = plata cash primita)
+          rezervat → anulat (cantitatea revine in disponibil)
+      parameters:
+        - $ref: '#/components/parameters/UuidPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [status]
+              properties:
+                status:
+                  type: string
+                  enum: [finalizat, anulat]
+      responses:
+        '200':
+          description: Actualizat
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Transaction' }
+        '422':
+          description: Tranzitie invalida
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+# ============================================================================
+# COMPONENTS
+# ============================================================================
+
+components:
+
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+
+  parameters:
+    UuidPath:
+      name: id
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+
+  responses:
+    BadRequest:
+      description: Cerere invalida
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Unauthorized:
+      description: JWT lipsa sau invalid
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    NotFound:
+      description: Nu exista
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+
+  schemas:
+
+    Error:
+      type: object
+      required: [code, message]
+      properties:
+        code: { type: string, example: VALIDATION_ERROR }
+        message: { type: string, example: 'Camp obligatoriu lipsa: lat' }
+        details: { type: object, additionalProperties: true }
+
+    Coordinates:
+      type: object
+      required: [lat, lng]
+      properties:
+        lat: { type: number, format: double, minimum: -90,  maximum: 90 }
+        lng: { type: number, format: double, minimum: -180, maximum: 180 }
+
+    UserRole:
+      type: string
+      description: |
+        - vanzator_donator: posteaza anunturi (juridic sau fizic)
+        - client: cumpara cu reducere
+        - voluntar: preia donatii gratis
+        - administrator: fara UI in MVP (doar in DB)
+      enum: [vanzator_donator, client, voluntar, administrator]
+
+    TipDonator:
+      type: string
+      enum: [juridic, fizic]
+      description: 'Doar pentru rol=vanzator_donator.'
+
+    RegisterRequest:
+      type: object
+      required: [email, password, nume, rol]
+      properties:
+        email: { type: string, format: email }
+        password: { type: string, minLength: 8, format: password }
+        nume: { type: string, minLength: 2, maxLength: 100 }
+        rol: { $ref: '#/components/schemas/UserRole' }
+        tip_donator: { $ref: '#/components/schemas/TipDonator' }
+        adresa: { type: string }
+        coordonate: { $ref: '#/components/schemas/Coordinates' }
+        skills:
+          type: array
+          description: Doar pentru rol=voluntar
+          items: { type: string, enum: [prim_ajutor, transport, logistica] }
+
+    LoginRequest:
+      type: object
+      required: [email, password]
+      properties:
+        email: { type: string, format: email }
+        password: { type: string, format: password }
+
+    AuthResponse:
+      type: object
+      required: [access_token, refresh_token, user]
+      properties:
+        access_token: { type: string }
+        refresh_token: { type: string }
+        user: { $ref: '#/components/schemas/User' }
+
+    User:
+      type: object
+      required: [id, email, nume, rol, status_validat, locatie_fixa]
+      properties:
+        id: { type: string, format: uuid }
+        email: { type: string, format: email }
+        nume: { type: string }
+        rol: { $ref: '#/components/schemas/UserRole' }
+        tip_donator:
+          allOf:
+            - $ref: '#/components/schemas/TipDonator'
+          nullable: true
+        skills:
+          type: array
+          items: { type: string }
+        adresa: { type: string, nullable: true }
+        coordonate:
+          allOf:
+            - $ref: '#/components/schemas/Coordinates'
+          nullable: true
+        locatie_fixa: { type: boolean }
+        status_validat: { type: boolean }
+        creat_la: { type: string, format: date-time }
+
+    UserNearby:
+      type: object
+      required: [id, nume, distanta_km]
+      properties:
+        id: { type: string, format: uuid }
+        nume: { type: string }
+        distanta_km: { type: number, format: double }
+        skills:
+          type: array
+          items: { type: string }
+        coordonate: { $ref: '#/components/schemas/Coordinates' }
+
+    LocationUpdate:
+      allOf:
+        - $ref: '#/components/schemas/Coordinates'
+        - type: object
+          properties:
+            timestamp_client:
+              type: string
+              format: date-time
+
+    ProductCategory:
+      type: object
+      required: [id, nume, tip, shelf_life_default_zile]
+      properties:
+        id: { type: string, format: uuid }
+        nume: { type: string, example: legume }
+        tip:
+          type: string
+          enum: [perisabil, neperisabil, medicament, echipament]
+        shelf_life_default_zile: { type: integer, minimum: 1 }
+
+    TipAnunt:
+      type: string
+      enum: [donatie, vanzare]
+
+    ListingStatus:
+      type: string
+      enum: [disponibil, rezervat, epuizat, expirat, retras]
+
+    Listing:
+      type: object
+      required: [id, category_id, donator_id, tip_anunt, cantitate, cantitate_disponibila,
+                 unitate_masura, coordonate, valabil_pana_la, status]
+      properties:
+        id: { type: string, format: uuid }
+        category_id: { type: string, format: uuid }
+        donator_id: { type: string, format: uuid }
+        tip_anunt: { $ref: '#/components/schemas/TipAnunt' }
+        pret_unitar:
+          type: number
+          nullable: true
+          description: 'NULL pentru donatii. Obligatoriu > 0 pentru vanzari.'
+        moneda:
+          type: string
+          enum: [RON]
+          nullable: true
+          description: 'NULL pentru donatii. RON pentru vanzari.'
+        cantitate: { type: number, exclusiveMinimum: 0 }
+        cantitate_disponibila: { type: number, minimum: 0 }
+        unitate_masura: { type: string, enum: [kg, l, buc, cutie] }
+        descriere: { type: string, nullable: true }
+        coordonate: { $ref: '#/components/schemas/Coordinates' }
+        termen_expirare: { type: string, format: date, nullable: true }
+        valabil_pana_la: { type: string, format: date-time }
+        status: { $ref: '#/components/schemas/ListingStatus' }
+        creat_la: { type: string, format: date-time }
+
+    ListingCreate:
+      type: object
+      required: [category_id, tip_anunt, cantitate, unitate_masura, coordonate]
+      properties:
+        category_id: { type: string, format: uuid }
+        tip_anunt: { $ref: '#/components/schemas/TipAnunt' }
+        pret_unitar: { type: number, exclusiveMinimum: 0 }
+        moneda: { type: string, enum: [RON] }
+        cantitate: { type: number, exclusiveMinimum: 0 }
+        unitate_masura: { type: string, enum: [kg, l, buc, cutie] }
+        descriere: { type: string, maxLength: 500 }
+        coordonate: { $ref: '#/components/schemas/Coordinates' }
+        termen_expirare: { type: string, format: date }
+        valabil_pana_la:
+          type: string
+          format: date-time
+          description: 'Default = creat_la + category.shelf_life_default_zile.'
+
+    ListingUpdate:
+      type: object
+      properties:
+        cantitate: { type: number, minimum: 0 }
+        pret_unitar: { type: number, exclusiveMinimum: 0 }
+        descriere: { type: string }
+        valabil_pana_la: { type: string, format: date-time }
+        status: { $ref: '#/components/schemas/ListingStatus' }
+
+    TransactionStatus:
+      type: string
+      enum: [rezervat, finalizat, anulat]
+
+    MetodaPlata:
+      type: string
+      enum: [gratuit, cash_on_delivery]
+
+    Transaction:
+      type: object
+      required: [id, listing_id, beneficiar_id, cantitate, metoda_plata, status, rezervat_la]
+      properties:
+        id: { type: string, format: uuid }
+        listing_id: { type: string, format: uuid }
+        beneficiar_id: { type: string, format: uuid }
+        cantitate: { type: number, exclusiveMinimum: 0 }
+        suma_totala:
+          type: number
+          nullable: true
+          description: 'NULL pentru donatii (gratuit). > 0 pentru vanzari (= cantitate * pret_unitar).'
+        metoda_plata: { $ref: '#/components/schemas/MetodaPlata' }
+        status: { $ref: '#/components/schemas/TransactionStatus' }
+        rezervat_la: { type: string, format: date-time }
+        finalizat_la: { type: string, format: date-time, nullable: true }
+        anulat_la: { type: string, format: date-time, nullable: true }
+
+    TransactionCreate:
+      type: object
+      required: [listing_id, cantitate]
+      properties:
+        listing_id: { type: string, format: uuid }
+        cantitate: { type: number, exclusiveMinimum: 0 }
