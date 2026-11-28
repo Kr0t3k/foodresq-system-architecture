@@ -1,0 +1,19 @@
+# OS files
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Office temporary lock files
+~$*.docx
+~$*.xlsx
+~$*.pptx
+
+# Environment & secrets
+.env
+.env.local
+*.pem
+*.key
+
+# Editor folders
+.vscode/
+.idea/
